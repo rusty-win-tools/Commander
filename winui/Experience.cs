@@ -43,7 +43,7 @@ public sealed partial class MainWindow
         public readonly ComboBox Sort = new() { ItemsSource = new[] { "Name", "Size", "Date", "Type" }, SelectedIndex = 0, MinWidth = 90 };
         public readonly CheckBox Hidden = new() { Content = "Hidden", MinWidth = 0 };
         public readonly ListView List = new() { SelectionMode = ListViewSelectionMode.Extended };
-        public readonly TextBlock Empty = Caption("Choose a folder");
+        public readonly Border Empty = new() { Child = RustyUi.Empty("\uE8B7", "Choose a folder", "Browse or drop a folder here.") };
         public readonly TextBlock Status = Caption("");
         public readonly TextBlock Selection = Caption("");
         public readonly ProgressBar Progress = new() { Visibility = Visibility.Collapsed, IsIndeterminate = true };
@@ -60,8 +60,8 @@ public sealed partial class MainWindow
     private Pane Other => panes[1 - active];
     private readonly TextBlock direction = Caption("");
     private readonly TextBlock clipboardSummary = Caption("");
-    private readonly Grid explorer = new() { RowSpacing = 10 };
-    private readonly Grid views = new() { ColumnSpacing = 10 };
+    private readonly Grid views = new() { ColumnSpacing = 12, RowSpacing = 12 };
+    private bool stackedPanes;
 
     private void BuildPages()
     {
@@ -77,14 +77,16 @@ public sealed partial class MainWindow
             if (working) Notify("Wait for the operation to finish or cancel it before closing.", InfoBarSeverity.Warning);
             return Task.FromResult(!working);
         };
+        var explorer = new Grid { RowSpacing = 8 };
         foreach (var pane in panes)
         {
             views.ColumnDefinitions.Add(new ColumnDefinition());
+            views.RowDefinitions.Add(new RowDefinition());
             var card = BuildPane(pane);
-            Grid.SetColumn(card, pane.Side);
             views.Children.Add(card);
         }
-        var actions = CmdLine(
+        FitPanes(false);
+        var actions = RustyUi.Toolbar(
             ActionButton("Copy  F5", () => Review("Copy"), true),
             ActionButton("Move  F6", () => Review("Move")),
             ActionButton("New folder", () => Review("New folder")),
@@ -93,33 +95,56 @@ public sealed partial class MainWindow
             ActionButton("Preview", PreviewSelected),
             ActionButton("Paste", () => Review("Paste")),
             ActionButton("Show in Explorer", () => SendToShell(true)));
-        var commands = new ScrollViewer
-        {
-            Content = actions, HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        };
+        foreach (var button in actions.Children.OfType<Button>()) button.Padding = new Thickness(9, 5, 9, 5);
         CmdRow(explorer, views, true);
         CmdRow(explorer, CmdFlex(direction, clipboardSummary));
-        CmdRow(explorer, commands);
+        CmdRow(explorer, actions);
         var job = CmdFlex(jobStatus, ActionButton("Cancel operation", CancelWork));
         jobPanel.Children.Add(job);
         jobPanel.Children.Add(jobProgress);
         CmdRow(explorer, jobPanel);
         ActivatePane(Source);
-        AddPage("Files", "\uE8B7", explorer, OpenPanes, CmdLine(
+        var workspace = CmdViewport(explorer, width =>
+        {
+            bool stacked = width < 680;
+            if (stacked != stackedPanes) FitPanes(stacked);
+            return stacked ? 850 : 426;
+        });
+        AddPage("Files", "\uE8B7", workspace, OpenPanes, RustyUi.Toolbar(
             ActionButton("Places", ShowPlaces),
             ActionButton("Swap", Swap),
             ActionButton("Find", OpenSearch)));
         BuildSearch();
-        AddPage("Activity", "\uE81C", Card(activity), null, ActionButton("Clear", () =>
+        AutomationProperties.SetName(activity, "Recent file operations");
+        AddPage("Activity", "\uE81C", Card(new Grid { Children = { activity, noActivity } }), null, ActionButton("Clear", () =>
         {
             activity.Items.Clear();
-            activity.Items.Add("No operations yet.");
+            noActivity.Visibility = Visibility.Visible;
             return Task.CompletedTask;
         }));
-        activity.Items.Add("No operations yet.");
         BuildPlaces();
         Root.PreviewKeyDown += HandleFileKey;
+    }
+
+    private static ScrollViewer CmdViewport(FrameworkElement content, Func<double, double> minimum)
+    {
+        content.Height = minimum(900);
+        var scroll = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        scroll.SizeChanged += (_, e) => content.Height = Math.Max(e.NewSize.Height, minimum(e.NewSize.Width));
+        return scroll;
+    }
+
+    private void FitPanes(bool stacked)
+    {
+        stackedPanes = stacked;
+        foreach (var pane in panes)
+        {
+            var card = (Border)views.Children[pane.Side];
+            Grid.SetColumn(card, stacked ? 0 : pane.Position);
+            Grid.SetColumnSpan(card, stacked ? 2 : 1);
+            Grid.SetRow(card, stacked ? pane.Position : 0);
+            Grid.SetRowSpan(card, stacked ? 1 : 2);
+        }
     }
 
     private static StackPanel CmdLine(params UIElement[] items)
@@ -153,8 +178,11 @@ public sealed partial class MainWindow
     private Button CmdIcon(Button button, string glyph, string label, Func<Task> action)
     {
         button.Content = new FontIcon { Glyph = glyph, FontSize = 14 };
-        button.Padding = new Thickness(7);
-        button.MinWidth = 30;
+        button.Style = StyleFor("SubtleButtonStyle");
+        button.Padding = new Thickness(5);
+        button.MinWidth = 0;
+        button.Width = 30;
+        button.Height = 32;
         AutomationProperties.SetName(button, label);
         ToolTipService.SetToolTip(button, label);
         button.Click += async (_, _) => await GuardAsync(action);
@@ -163,7 +191,7 @@ public sealed partial class MainWindow
 
     private Border BuildPane(Pane pane)
     {
-        var body = new Grid { RowSpacing = 6, AllowDrop = true };
+        var body = new Grid { RowSpacing = 5, AllowDrop = true };
         body.GotFocus += (_, _) => ActivatePane(pane);
         body.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => ActivatePane(pane)), true);
         body.DragOver += (_, e) =>
@@ -192,17 +220,30 @@ public sealed partial class MainWindow
             finally { deferral.Complete(); }
         };
         ConfigureTabs(pane);
+        pane.Header.FontSize = 14;
+        pane.Header.Margin = new Thickness(4, 0, 10, 0);
+        pane.Tabs.TabStripHeader = pane.Header;
+        pane.Tabs.TabStripFooter = CmdIcon(new(), "\uE734", "Pin or unpin folder", () => TogglePlace(pane.Location));
         CmdRow(body, pane.Tabs);
-        CmdRow(body, CmdFlex(pane.Header,
+        var navigation = CmdLine(
             CmdIcon(pane.Back, "\uE72B", "Back", () => Jump(pane, -1)),
             CmdIcon(pane.Forward, "\uE72A", "Forward", () => Jump(pane, 1)),
-            CmdIcon(pane.Up, "\uE74A", "Parent folder", () => Up(pane)),
-            CmdIcon(new(), "\uE72C", "Refresh", () => Refresh(pane)),
+            CmdIcon(pane.Up, "\uE74A", "Parent folder", () => Up(pane)));
+        var shortcuts = CmdLine(
+            CmdIcon(new(), "\uE70F", "Edit address (Ctrl+L)", () =>
+            {
+                EditAddress(pane);
+                return Task.CompletedTask;
+            }),
+            CmdIcon(new(), "\uE72C", "Refresh (Ctrl+R)", () => Refresh(pane)),
             CmdIcon(new(), "\uE8B7", "Choose folder", async () =>
             {
                 if (await OpenFolderAsync() is { } path) await Navigate(pane, path);
-            }),
-            CmdIcon(new(), "\uE734", "Pin or unpin folder", () => TogglePlace(pane.Location))));
+            }));
+        navigation.Spacing = shortcuts.Spacing = 0;
+        var pathBar = Row(navigation, pane.Breadcrumbs, shortcuts);
+        pathBar.ColumnSpacing = 2;
+        pane.BreadcrumbPanel.Children.Add(pathBar);
         NamePane(pane);
         pane.Address.KeyDown += async (_, e) =>
         {
@@ -220,11 +261,6 @@ public sealed partial class MainWindow
             }
         };
         pane.AddressPanel.Children.Add(CmdFlex(pane.Address, CmdIcon(new(), "\uE72A", "Go to path", () => Navigate(pane, pane.Address.Text.Trim().Trim('"')))));
-        pane.BreadcrumbPanel.Children.Add(CmdFlex(pane.Breadcrumbs, CmdIcon(new(), "\uE70F", "Edit address (Ctrl+L)", () =>
-        {
-            EditAddress(pane);
-            return Task.CompletedTask;
-        })));
         pane.Breadcrumbs.ItemClicked += async (_, args) =>
         {
             if ((uint)args.Index < (uint)pane.Parents.Length)
@@ -270,16 +306,18 @@ public sealed partial class MainWindow
             }
             SelectionChanged(pane);
         };
-        pane.Empty.HorizontalAlignment = HorizontalAlignment.Center;
         pane.Empty.VerticalAlignment = VerticalAlignment.Center;
         pane.Empty.IsHitTestVisible = false;
         pane.Progress.VerticalAlignment = VerticalAlignment.Top;
         CmdRow(body, new Grid { Children = { pane.List, pane.Empty, pane.Progress } }, true);
-        CmdRow(body, CmdFlex(pane.Selection,
+        var summary = new StackPanel { Spacing = 2, Children = { pane.Status, pane.Selection } };
+        var marks = CmdLine(
             CmdIcon(new(), "\uE8B3", "Select all filtered items across pages (Ctrl+A)", () => Arrange(pane, pane.Page, "all")),
-            CmdIcon(new(), "\uE894", "Clear selection across all pages", () => Arrange(pane, pane.Page, "clear"))));
-        CmdRow(body, CmdFlex(pane.Status, CmdIcon(pane.Prev, "\uE76B", "Previous page", () => Arrange(pane, pane.Page - 1)),
-            CmdIcon(pane.Next, "\uE76C", "Next page", () => Arrange(pane, pane.Page + 1))));
+            CmdIcon(new(), "\uE894", "Clear selection across all pages", () => Arrange(pane, pane.Page, "clear")),
+            CmdIcon(pane.Prev, "\uE76B", "Previous page", () => Arrange(pane, pane.Page - 1)),
+            CmdIcon(pane.Next, "\uE76C", "Next page", () => Arrange(pane, pane.Page + 1)));
+        marks.Spacing = 0;
+        CmdRow(body, CmdFlex(summary, marks));
         var card = Card(body);
         pane.List.GotFocus += (_, _) => ActivatePane(pane);
         card.Padding = new Thickness(10);
@@ -389,8 +427,12 @@ public sealed partial class MainWindow
             }
             focus ??= pane.List.SelectedItem as ListViewItem;
             if (focus != null) pane.List.ScrollIntoView(focus);
-            pane.Empty.Text = pane.Filter.Text.Length == 0 ? "This folder is empty" : "No matching names";
-            pane.Empty.Visibility = pane.List.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            pane.List.Header = pane.List.Items.Count == 0 ? null : FileColumns();
+            pane.Empty.Visibility = ShowIf(pane.List.Items.Count == 0);
+            if (pane.List.Items.Count == 0)
+                pane.Empty.Child = pane.Filter.Text.Length == 0
+                    ? RustyUi.Empty("\uE8B7", "No visible items", "Try showing hidden files or create a folder with F7.")
+                    : RustyUi.Empty("\uE721", "No matching names", "Clear the name filter to see the rest of this folder.");
             pane.Status.Text = Pager(data, pane.Prev, pane.Next);
             if (data.GetProperty("free").GetString() is { } free) pane.Status.Text += $" · {free} free";
             ToolTipService.SetToolTip(pane.Status, pane.Status.Text);
@@ -418,6 +460,7 @@ public sealed partial class MainWindow
         int pages = data.GetProperty("pages").GetInt32();
         prev.IsEnabled = page > 1;
         next.IsEnabled = page < pages;
+        prev.Visibility = next.Visibility = ShowIf(pages > 1);
         int skipped = data.GetProperty("skipped").GetInt32();
         var status = $"{data.GetProperty("count").GetInt32():N0} items";
         if (pages > 1) status += $" · {page}/{pages}";
@@ -430,26 +473,45 @@ public sealed partial class MainWindow
         data.GetProperty("dir").GetBoolean(), data.GetProperty("blocked").GetBoolean(), data.GetProperty("bytes").GetInt64(),
         data.TryGetProperty("index", out var index) ? index.GetInt32() : -1);
 
+    private static Grid FileColumns(Entry? entry = null, string modified = "", string detail = "", bool fullPath = false)
+    {
+        bool header = entry == null;
+        var name = RustyUi.Cell(entry?.Name ?? "Name", muted: header);
+        var secondary = Caption(fullPath ? entry?.Path ?? "" : modified);
+        var content = new StackPanel { Margin = new Thickness(26, 0, 0, 0), Children = { name, secondary } };
+        var icon = new FontIcon
+        {
+            Glyph = entry == null ? "" : entry.Blocked ? "\uE72E" : entry.Folder ? "\uE8B7" : "\uE8A5",
+            FontSize = 16, HorizontalAlignment = HorizontalAlignment.Left
+        };
+        var date = RustyUi.Cell(header ? "Modified" : modified, muted: true);
+        var size = RustyUi.Cell(header ? "Size / type" : detail, numeric: true, muted: header || entry?.Folder == true);
+        var row = RustyUi.Cells((new Grid { Children = { icon, content } }, 2.6), (date, 1.7), (size, 1.1));
+        row.Padding = new Thickness(6, 4, 10, 4);
+        void Fit(double width)
+        {
+            bool compact = width < 440;
+            date.Visibility = ShowIf(!compact);
+            row.ColumnDefinitions[1].Width = compact ? new GridLength(0) : new GridLength(1.7, GridUnitType.Star);
+            secondary.Visibility = ShowIf(!header && (compact || fullPath));
+        }
+        Fit(0);
+        row.SizeChanged += (_, e) => Fit(e.NewSize.Width);
+        return row;
+    }
+
     private static ListViewItem FileRow(JsonElement data, bool fullPath = false)
     {
         var entry = ReadEntry(data);
-        var name = new TextBlock { Text = entry.Name, TextTrimming = TextTrimming.CharacterEllipsis };
-        var detail = Caption(data.GetProperty("detail").GetString()!);
-        var contents = new StackPanel { Children = { name, Caption(fullPath ? entry.Path : data.GetProperty("modified").GetString()!) } };
-        var grid = CmdFlex(contents, detail);
-        grid.Margin = new Thickness(26, 0, 0, 0);
-        var icon = new FontIcon
-        {
-            Glyph = entry.Blocked ? "\uE72E" : entry.Folder ? "\uE8B7" : "\uE8A5",
-            FontSize = 17, HorizontalAlignment = HorizontalAlignment.Left,
-        };
+        string modified = data.GetProperty("modified").GetString()!;
+        string detail = data.GetProperty("detail").GetString()!;
         var item = new ListViewItem
         {
-            Tag = entry, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Content = new Grid { Children = { grid, icon } }, Padding = new Thickness(6, 4, 6, 4)
+            Tag = entry, Style = StyleFor("ResultItem"), Padding = new Thickness(0),
+            Content = FileColumns(entry, modified, detail, fullPath)
         };
-        AutomationProperties.SetName(item, $"{entry.Name}, {detail.Text}");
-        ToolTipService.SetToolTip(item, $"{entry.Path}\n{data.GetProperty("kind").GetString()} · {data.GetProperty("modified").GetString()}");
+        AutomationProperties.SetName(item, $"{(fullPath ? entry.Path : entry.Name)}, {detail}, modified {modified}");
+        ToolTipService.SetToolTip(item, $"{entry.Path}\n{data.GetProperty("kind").GetString()} · {detail} · {modified}");
         return item;
     }
 
@@ -463,7 +525,7 @@ public sealed partial class MainWindow
             ((Border)views.Children[pane.Side]).BorderBrush = (Brush)Application.Current.Resources["PreviewAccent"];
             ((Border)views.Children[Other.Side]).ClearValue(Border.BorderBrushProperty);
         }
-        direction.Text = $"Copy / move:  Left  {(active == 0 ? "→" : "←")}  Right    ·    {Other.Location}";
+        direction.Text = $"{Source.Title} → {Other.Title}   ·   Copy or move to {Other.Location}";
         ToolTipService.SetToolTip(direction, $"Destination: {Other.Location}");
     }
 
@@ -494,9 +556,10 @@ public sealed partial class MainWindow
         {
             var pane = panes[i];
             pane.Position = i;
-            Grid.SetColumn((FrameworkElement)views.Children[pane.Side], i);
             NamePane(pane);
+            AutomationProperties.SetName(pane.Breadcrumbs, $"{pane.Title} folder path");
         }
+        FitPanes(stackedPanes);
         ActivatePane(source);
         return Task.CompletedTask;
     }

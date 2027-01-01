@@ -9,6 +9,8 @@ public sealed partial class MainWindow
 {
     private readonly ListView places = new(), history = new();
     private readonly ComboBox destinationPane = new() { ItemsSource = new[] { "Left pane", "Right pane" }, SelectedIndex = 0 };
+    private readonly Border noPlaces = RustyUi.Empty("\uE734", "No locations", "Pin a folder from its pane or refresh the available drives.");
+    private readonly Border noHistory = RustyUi.Empty("\uE81C", "No tab history", "Browse to a folder in this pane to start its history.");
 
     private static void ShowAddress(Pane pane, bool editing)
     {
@@ -41,21 +43,39 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(history, "Active tab history");
         AutomationProperties.SetName(destinationPane, "Target pane");
         destinationPane.SelectionChanged += (_, _) => ListHistory();
-        var split = new Grid { ColumnSpacing = 12 };
-        split.ColumnDefinitions.Add(new ColumnDefinition());
-        split.ColumnDefinitions.Add(new ColumnDefinition());
+        var go = ActionButton("Go", GoPlace, true);
+        var unpin = new Button { Content = "Unpin" };
+        var revisit = ActionButton("Go to location", GoHistory);
+        go.IsEnabled = unpin.IsEnabled = revisit.IsEnabled = false;
+        void SetActions()
+        {
+            go.IsEnabled = places.SelectedItem != null;
+            unpin.IsEnabled = places.SelectedItem is ListViewItem { Tag: ValueTuple<string, bool> entry } && entry.Item2;
+        }
+        places.SelectionChanged += (_, _) => SetActions();
+        unpin.Click += async (_, _) =>
+        {
+            unpin.IsEnabled = false;
+            await GuardAsync(UnpinPlace);
+            SetActions();
+        };
+        history.SelectionChanged += (_, _) => revisit.IsEnabled = history.SelectedIndex >= 0;
         var folders = new Grid { RowSpacing = 10 };
         CmdRow(folders, Heading("Favorites and drives"));
-        CmdRow(folders, places, true);
-        CmdRow(folders, CmdLine(ActionButton("Go", GoPlace, true), ActionButton("Unpin", UnpinPlace)));
-        split.Children.Add(Card(folders));
+        CmdRow(folders, new Grid { Children = { places, noPlaces } }, true);
+        CmdRow(folders, RustyUi.Toolbar(go, unpin));
         var recent = new Grid { RowSpacing = 10 };
         CmdRow(recent, Heading("Tab history"));
-        CmdRow(recent, history, true);
-        CmdRow(recent, ActionButton("Go to location", GoHistory));
-        var card = Card(recent);
-        Grid.SetColumn(card, 1);
-        split.Children.Add(card);
+        CmdRow(recent, new Grid { Children = { history, noHistory } }, true);
+        CmdRow(recent, revisit);
+        var locations = Card(folders);
+        var visits = Card(recent);
+        var split = new ScrollViewer { Content = RustyUi.Pair(locations, visits, 640) };
+        split.SizeChanged += (_, e) =>
+        {
+            double height = e.NewSize.Height;
+            locations.Height = visits.Height = Math.Max(270, e.NewSize.Width < 640 ? (height - 12) / 2 : height);
+        };
         places.DoubleTapped += async (_, _) => await GuardAsync(GoPlace);
         history.DoubleTapped += async (_, _) => await GuardAsync(GoHistory);
         places.KeyDown += async (_, e) =>
@@ -70,7 +90,22 @@ public sealed partial class MainWindow
         {
             destinationPane.SelectedIndex = active;
             await ListPlaces();
-        }, CmdLine(destinationPane, ActionButton("Refresh drives", ListPlaces)));
+        }, RustyUi.Toolbar(destinationPane, ActionButton("Refresh drives", ListPlaces)));
+    }
+
+    private static ListViewItem LocationItem(string path, string kind, object tag)
+    {
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
+        var title = new StackPanel { Spacing = 2, Children = { RustyUi.Cell(name.Length == 0 ? path : name) } };
+        if (name.Length > 0) title.Children.Add(Caption(path));
+        var item = new ListViewItem
+        {
+            Style = StyleFor("ResultItem"), Tag = tag, Padding = new Thickness(6, 8, 6, 8),
+            Content = CmdFlex(title, Caption(kind))
+        };
+        ToolTipService.SetToolTip(item, path);
+        AutomationProperties.SetName(item, $"{path} · {kind}");
+        return item;
     }
 
     private async Task ListPlaces()
@@ -82,17 +117,10 @@ public sealed partial class MainWindow
             foreach (var row in data.GetProperty(key).EnumerateArray())
             {
                 string path = row.GetString()!;
-                var item = new ListViewItem
-                {
-                    Tag = (path, key == "favorites"), Content = new StackPanel
-                    {
-                        Spacing = 3, Children = { Label(path), Caption(key == "favorites" ? "Favorite" : "Drive") }
-                    }
-                };
-                ToolTipService.SetToolTip(item, path);
-                places.Items.Add(item);
+                places.Items.Add(LocationItem(path, key == "favorites" ? "Favorite" : "Drive", (path, key == "favorites")));
             }
         }
+        noPlaces.Visibility = ShowIf(places.Items.Count == 0);
         ListHistory();
     }
 
@@ -100,7 +128,13 @@ public sealed partial class MainWindow
     {
         if (destinationPane.SelectedIndex < 0) return;
         var pane = panes[destinationPane.SelectedIndex];
-        history.ItemsSource = pane.History.ToArray();
+        history.Items.Clear();
+        for (int i = 0; i < pane.History.Count; i++)
+        {
+            string path = pane.History[i];
+            history.Items.Add(LocationItem(path, i == pane.Cursor ? "Current" : i < pane.Cursor ? "Back" : "Forward", path));
+        }
+        noHistory.Visibility = ShowIf(history.Items.Count == 0);
         history.SelectedIndex = pane.Cursor;
         if (history.SelectedItem != null) history.ScrollIntoView(history.SelectedItem);
     }
@@ -127,7 +161,7 @@ public sealed partial class MainWindow
     {
         var pane = panes[destinationPane.SelectedIndex];
         int i = history.SelectedIndex;
-        if (i < 0 || i >= pane.History.Count || history.SelectedItem as string != pane.History[i])
+        if (i < 0 || i >= pane.History.Count || history.SelectedItem is not ListViewItem { Tag: string path } || path != pane.History[i])
             throw new InvalidOperationException("Choose a location from the current tab history.");
         await Navigate(pane, pane.History[i], i);
         ActivatePane(pane);

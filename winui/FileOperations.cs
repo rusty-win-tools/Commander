@@ -18,14 +18,16 @@ public sealed partial class MainWindow
     private readonly StackPanel jobPanel = new() { Visibility = Visibility.Collapsed, Spacing = 4 };
     private readonly TextBlock jobStatus = Caption("");
     private readonly ProgressBar jobProgress = new();
-    private readonly ListView activity = new() { SelectionMode = ListViewSelectionMode.None };
+    private readonly ListView activity = new() { SelectionMode = ListViewSelectionMode.None, ItemContainerStyle = StyleFor("ResultItem") };
+    private readonly Border noActivity = RustyUi.Empty("\uE81C", "No operations yet", "Completed and stopped operations appear here for this session.");
     private readonly TextBox searchRoot = new() { Header = "Search in" };
-    private readonly TextBox searchTerm = new() { PlaceholderText = "Part of a file or folder name" };
-    private readonly ComboBox searchKind = new() { ItemsSource = new[] { "All", "Files", "Folders" }, SelectedIndex = 0 };
-    private readonly CheckBox searchChildren = new() { Content = "Subfolders", IsChecked = true };
-    private readonly CheckBox searchHidden = new() { Content = "Hidden" };
+    private readonly TextBox searchTerm = new() { Header = "Name contains", PlaceholderText = "Part of a file or folder name" };
+    private readonly ComboBox searchKind = new() { ItemsSource = new[] { "All", "Files", "Folders" }, SelectedIndex = 0, MinWidth = 100 };
+    private readonly CheckBox searchChildren = new() { Content = "Subfolders", IsChecked = true, MinWidth = 0 };
+    private readonly CheckBox searchHidden = new() { Content = "Hidden", MinWidth = 0 };
     private readonly ListView hits = new();
-    private readonly TextBlock searchStatus = Caption("Enter part of a name to search. Links and offline items are skipped.");
+    private readonly TextBlock searchStatus = Caption("Links and offline items are skipped.");
+    private readonly Border searchEmpty = new() { VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
     private readonly Button hitBack = new(), hitForward = new();
     private int hitPage;
 
@@ -36,6 +38,7 @@ public sealed partial class MainWindow
         if (hostDialog || hostClosing) return ContentDialogResult.None;
         hostDialog = true;
         dialog.XamlRoot = Root.XamlRoot;
+        dialog.RequestedTheme = Root.RequestedTheme;
         dialog.DefaultButton = ContentDialogButton.Close;
         try { return await dialog.ShowAsync(); }
         finally { hostDialog = false; }
@@ -140,7 +143,9 @@ public sealed partial class MainWindow
         var form = new StackPanel { Spacing = 10 };
         if (entries.Length > 0)
         {
-            form.Children.Add(Caption($"{entries.Length} items · {entries.Count(x => x.Folder)} folders · {entries.Sum(x => (decimal)x.Bytes):N0} bytes excluding folder contents"));
+            var summary = Caption($"{entries.Length:N0} items · {entries.Count(x => x.Folder):N0} folders · {entries.Sum(x => (decimal)x.Bytes):N0} bytes excluding folder contents");
+            summary.TextWrapping = TextWrapping.Wrap;
+            form.Children.Add(summary);
             var review = new ListView { MaxHeight = 145, SelectionMode = ListViewSelectionMode.None, ItemsSource = paths };
             AutomationProperties.SetName(review, "All source paths, including selections on other pages");
             ScrollViewer.SetHorizontalScrollBarVisibility(review, ScrollBarVisibility.Auto);
@@ -221,11 +226,11 @@ public sealed partial class MainWindow
 
     private void Log(string label, string detail)
     {
-        if (activity.Items.Count == 1 && activity.Items[0] is string) activity.Items.Clear();
+        noActivity.Visibility = Visibility.Collapsed;
         activity.Items.Insert(0, new StackPanel
         {
             Margin = new Thickness(0, 8, 0, 8), Spacing = 6,
-            Children = { Label($"{DateTime.Now:t}  ·  {label}"), Message(detail) },
+            Children = { CmdFlex(Label(label), Caption($"{DateTime.Now:T}")), Message(detail) },
         });
         if (activity.Items.Count > 100) activity.Items.RemoveAt(100);
     }
@@ -378,35 +383,54 @@ public sealed partial class MainWindow
             e.Handled = true;
             await GuardAsync(Search);
         };
-        CmdRow(grid, CmdFlex(searchRoot, ActionButton("Choose folder", async () =>
+        var browse = CmdIcon(new(), "\uE8B7", "Choose search folder", async () =>
         {
             if (await OpenFolderAsync() is { } path) searchRoot.Text = path;
-        })));
-        CmdRow(grid, CmdFlex(searchTerm, searchKind, searchChildren, searchHidden));
-        CmdRow(grid, CmdFlex(searchStatus, CmdIcon(hitBack, "\uE76B", "Previous results", () => Results(hitPage - 1)),
-            CmdIcon(hitForward, "\uE76C", "More results", () => Results(hitPage + 1))));
+        });
+        browse.VerticalAlignment = VerticalAlignment.Bottom;
+        CmdRow(grid, RustyUi.Pair(CmdFlex(searchRoot, browse), searchTerm, 560, 1.3));
+        searchStatus.Margin = new Thickness(6, 8, 0, 0);
+        CmdRow(grid, RustyUi.Toolbar(searchKind, searchChildren, searchHidden, searchStatus));
+        searchEmpty.Child = RustyUi.Empty("\uE721", "Find a file or folder", "Enter part of a name and press Enter. Open a match in either pane.");
         hitBack.IsEnabled = hitForward.IsEnabled = false;
-        CmdRow(grid, Card(hits), true);
-        CmdRow(grid, CmdLine(ActionButton("Show in left pane", () => ShowHit(0)), ActionButton("Show in right pane", () => ShowHit(1))));
-        AddPage("Find files", "\uE721", grid, () =>
+        hitBack.Visibility = hitForward.Visibility = Visibility.Collapsed;
+        var results = Card(new Grid { Children = { hits, searchEmpty } });
+        results.Padding = new Thickness(8);
+        CmdRow(grid, results, true);
+        CmdRow(grid, CmdFlex(RustyUi.Toolbar(ActionButton("Show in left pane", () => ShowHit(0)), ActionButton("Show in right pane", () => ShowHit(1))),
+            CmdIcon(hitBack, "\uE76B", "Previous results", () => Results(hitPage - 1)),
+            CmdIcon(hitForward, "\uE76C", "More results", () => Results(hitPage + 1))));
+        AddPage("Find files", "\uE721", CmdViewport(grid, width => width < 560 ? 472 : 340), () =>
         {
             if (searchRoot.Text.Length == 0) searchRoot.Text = Source.Location;
             return Task.CompletedTask;
-        }, CmdLine(ActionButton("Search", Search, true), ActionButton("Stop", CancelWork)));
+        }, RustyUi.Toolbar(ActionButton("Search", Search, true), ActionButton("Stop", CancelWork)));
     }
 
     private async Task Search()
     {
         if (working) throw new InvalidOperationException("An operation is already running.");
         hits.Items.Clear();
+        hits.Header = null;
+        searchEmpty.Visibility = Visibility.Visible;
+        searchEmpty.Child = new ProgressRing { IsActive = true };
         hitBack.IsEnabled = hitForward.IsEnabled = false;
+        hitBack.Visibility = hitForward.Visibility = Visibility.Collapsed;
         searchStatus.Text = "Searching…";
-        var result = await RunWork(new
+        try
         {
-            op = "start", action = "Search", root = searchRoot.Text, term = searchTerm.Text,
-            kind = searchKind.SelectedItem?.ToString(), recursive = searchChildren.IsChecked == true, hidden = searchHidden.IsChecked == true
-        }, "Search", $"{searchTerm.Text} · {searchRoot.Text}");
-        RenderResults(result);
+            var result = await RunWork(new
+            {
+                op = "start", action = "Search", root = searchRoot.Text, term = searchTerm.Text,
+                kind = searchKind.SelectedItem?.ToString(), recursive = searchChildren.IsChecked == true, hidden = searchHidden.IsChecked == true
+            }, "Search", $"{searchTerm.Text} · {searchRoot.Text}");
+            RenderResults(result);
+        }
+        catch
+        {
+            searchEmpty.Child = RustyUi.Empty("\uE721", "Search stopped", "Review the search folder and name, then try again.");
+            throw;
+        }
     }
 
     private async Task Results(int page) => RenderResults(await CallAsync(new { op = "results", page }));
@@ -422,6 +446,11 @@ public sealed partial class MainWindow
             row.DoubleTapped += async (_, _) => { hits.SelectedItem = row; await GuardAsync(() => ShowHit(active)); };
             hits.Items.Add(row);
         }
+        hits.Header = hits.Items.Count == 0 ? null : FileColumns();
+        searchEmpty.Child = hits.Items.Count == 0
+            ? RustyUi.Empty("\uE721", "No matches", "Try a shorter name, include subfolders or change the item type.")
+            : null;
+        searchEmpty.Visibility = ShowIf(hits.Items.Count == 0);
     }
 
     private async Task ShowHit(int side)
